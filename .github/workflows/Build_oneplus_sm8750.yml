@@ -722,6 +722,18 @@ jobs:
           export CCACHE_IS_KERNEL_COMPILING="true"
           echo "sloppiness = file_stat_matches,include_file_ctime,include_file_mtime,pch_defines,file_macro,time_macros" >> "$CCACHE_DIR/ccache.conf"
           cd kernel_workspace/common
+
+          # host 端 tools/lib/bpf 的 Makefile 硬编码了 -Werror；libbpf.c 在
+          # clang 18 下会报 char* 接收 const char* 的丢弃限定符警告，
+          # 与上游最新写法一致改为 const char*。
+          LIBBPF_C=tools/lib/bpf/libbpf.c
+          if grep -q 'char \*next_path;' "$LIBBPF_C"; then
+            sed -i 's/char \*next_path;/const char *next_path;/' "$LIBBPF_C"
+            echo "[patched] libbpf.c next_path 改为 const char*"
+          fi
+          grep -q 'const char \*next_path;' "$LIBBPF_C" \
+            || { echo "::error::libbpf.c 补丁未生效"; exit 1; }
+
           wget https://github.com/cctv18/oppo_oplus_realme_sm8750/raw/refs/heads/main/lib/libfakestat.so
           wget https://github.com/cctv18/oppo_oplus_realme_sm8750/raw/refs/heads/main/lib/libfaketimeMT.so
           chmod 777 ./*.so
