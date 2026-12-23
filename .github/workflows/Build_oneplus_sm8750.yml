@@ -940,17 +940,35 @@ jobs:
       - name: 🩹 修补上游 main 的启动崩溃（无内核时 NPE）
         run: |
           cd "${GITHUB_WORKSPACE}/sukisu"
-          F=manager/app/src/main/java/com/sukisu/ultra/ui/MainActivity.kt
 
-          if grep -q 'val isFullFeatured = Natives\.isFullFeatured()' "$F"; then
-            sed -i 's|val isFullFeatured = Natives\.isFullFeatured()|val isFullFeatured = Natives.isManager \&\& Natives.isFullFeatured()|' "$F"
-            echo "[patched] 已补上 isManager 短路保护"
+          # 根因：Natives.isFullFeatured() 先调用 getFullVersion()，无内核时 JNI 返回 null，
+          # Kotlin 非空参数校验抛 NPE；主界面、底栏、侧栏都会调用它。
+          # 在函数入口用 isManager 短路，一次覆盖全部调用点。
+          F=manager/app/src/main/java/com/sukisu/ultra/Natives.kt
+          if grep -Fq 'if (!isManager) return false' "$F"; then
+            echo "[skip] isFullFeatured 已有 isManager 短路"
+          elif grep -Fq 'fun isFullFeatured(): Boolean {' "$F"; then
+            perl -0pi -e 's/(fun isFullFeatured\(\): Boolean \{\r?\n)/$1        if (!isManager) return false\n/' "$F"
+            echo "[patched] Natives.isFullFeatured 已加 isManager 短路"
           else
-            echo "[skip] 目标写法不存在 —— 上游已修或已换写法，本次不修改"
+            echo "::error::未找到 Natives.isFullFeatured 定义，无法确认无内核启动崩溃已修复"
+            exit 1
+          fi
+          grep -Fq 'if (!isManager) return false' "$F" \
+            || { echo "::error::Natives.isFullFeatured 短路补丁未落地"; exit 1; }
+
+          # 旧单点补丁保留作双保险
+          F2=manager/app/src/main/java/com/sukisu/ultra/ui/MainActivity.kt
+          if grep -q 'val isFullFeatured = Natives\.isFullFeatured()' "$F2"; then
+            sed -i 's|val isFullFeatured = Natives\.isFullFeatured()|val isFullFeatured = Natives.isManager \&\& Natives.isFullFeatured()|' "$F2"
+            echo "[patched] MainActivity 已补上 isManager 短路保护"
+          else
+            echo "[skip] MainActivity 目标写法不存在 —— 上游已修或已换写法"
           fi
 
           echo "--- 当前状态 ---"
-          grep -n 'isFullFeatured' "$F"
+          grep -n -A2 'fun isFullFeatured' "$F"
+          grep -n 'isFullFeatured' "$F2"
 
       - uses: dtolnay/rust-toolchain@stable
       - name: Add rust targets
