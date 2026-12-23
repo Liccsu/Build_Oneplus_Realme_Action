@@ -619,6 +619,50 @@ jobs:
           patch -p1 < 50_add_susfs_in_gki-android15-6.6.patch || true
           patch -p1 -N -F 3 < 69_hide_stuff.patch || true
 
+          # 新版 50_ 补丁（susfs4oki 12 月同步后）在 fs/exec.c 里引用了
+          # ksu_setup_preinit_file / ksu_preinit_handle_post_execveat，而本 fork
+          # 没有 preinit 实现也无 KSU_NO_PREINIT 宏；直接把 50_ 补丁加进
+          # fs/exec.c 的 `#ifndef KSU_NO_PREINIT` 评估为 0（该块不参与编译）。
+          # 注意 fs/exec.c 属内核主树，不受 KernelSU Kbuild ccflags-y 影响。
+          if grep -q '^#ifndef KSU_NO_PREINIT' fs/exec.c; then
+            sed -i 's/#ifndef KSU_NO_PREINIT/#if 0/g' fs/exec.c
+            echo "[patched] fs/exec.c preinit 分支已禁用"
+          fi
+          grep -q '^#if 0' fs/exec.c \
+            || { echo "::error::fs/exec.c preinit 禁用未生效"; exit 1; }
+
+          # 新版 50_ 补丁删除了 services.c 里旧版给 KernelSU selinux_hide.c
+          # 用的两个 *_fn wrapper；本 fork 仍以 extern 引用，需补回定义。
+          if ! grep -q 'context_struct_compute_av_fn(' security/selinux/ss/services.c; then
+            cat >> security/selinux/ss/services.c <<'EOF'
+
+#ifdef CONFIG_KSU_SUSFS
+void security_dump_masked_av_fn(struct policydb *policydb,
+				struct context *scontext,
+				struct context *tcontext,
+				u16 tclass,
+				u32 permissions,
+				const char *reason)
+{
+	security_dump_masked_av(policydb, scontext, tcontext, tclass, permissions, reason);
+}
+
+void context_struct_compute_av_fn(struct policydb *policydb,
+				  struct context *scontext,
+				  struct context *tcontext,
+				  u16 tclass,
+				  struct av_decision *avd,
+				  struct extended_perms *xperms)
+{
+	context_struct_compute_av(policydb, scontext, tcontext, tclass, avd, xperms);
+}
+#endif
+EOF
+            echo "[patched] services.c 补回 security_dump_masked_av_fn / context_struct_compute_av_fn"
+          fi
+          grep -q 'context_struct_compute_av_fn(' security/selinux/ss/services.c \
+            || { echo "::error::services.c wrapper 补丁未生效"; exit 1; }
+
           # 被拒 hunk 白名单（预期只有 zstd 无关项 + task_mmu 的冗余旧变体）
           # patch 命令保留 || true，是因为上述拒绝属预期；非白名单的拒绝则必须失败，
           # 否则会静默产出一个没有 SUSFS 的内核。
